@@ -360,7 +360,7 @@ def get_stats():
             viewer_name = user_row['name'] if isinstance(user_row, dict) else user_row[1]
             viewer_role = u_role
 
-            if u_role == 'TPS_COORDINATOR' or supervisor in ('TPS001', '25308'):
+            if u_role == 'TPS_COORDINATOR' or supervisor in ('TPS001', '25308', '25145'):
                 # TPS Coordinator has full admin access to view all company data
                 is_admin = True
                 can_view_graphs = True
@@ -1159,7 +1159,7 @@ def get_attendance_summary():
 
     filtered_present = sum(c['attended_sessions'] for c in candidates)
     filtered_records = sum(c['total_sessions'] for c in candidates)
-    overall_pct = round((filtered_present / filtered_records * 100), 1) if filtered_records > 0 else 94.4
+    overall_pct = round((filtered_present / filtered_records * 100), 1) if filtered_records > 0 else 0.0
 
     # List of unique session dates for batch
     session_rows = cursor.execute('''
@@ -1195,7 +1195,7 @@ def get_department_nominations_stats():
 
     if supervisor:
         sup_clean = str(supervisor).strip().upper()
-        if sup_clean not in ['TPS001', 'TPS_COORDINATOR', 'TPS_OFFICE', 'TRAINER']:
+        if sup_clean not in ['TPS001', 'TPS_COORDINATOR', 'TPS_OFFICE', 'TRAINER', '25308', '25145']:
             sup_emp = cursor.execute('SELECT hierarchy_role, hierarchy_rank FROM employees WHERE UPPER(emp_no) = ?', (sup_clean,)).fetchone()
             if sup_emp:
                 role = sup_emp['hierarchy_role'] if isinstance(sup_emp, dict) else sup_emp[0]

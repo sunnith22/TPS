@@ -166,7 +166,7 @@ def sync_employees_data(conn, records, source_label="API"):
 
         # Determine hierarchy role, rank and designation dynamically
         h = height_memo.get(emp_no, 0)
-        if emp_no in ('TPS001', '25308'):
+        if emp_no in ('TPS001', '25308', '25145'):
             role = 'TPS_COORDINATOR'
             rank = 7
             designation = 'TPS Coordinator'

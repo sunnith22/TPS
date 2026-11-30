@@ -191,7 +191,7 @@
           <button onclick="showTab('dashboard')" id="tab-btn-dashboard" class="tab-btn px-2.5 py-1.5 rounded-md flex items-center space-x-1.5 text-[#0067B1] bg-sky-50 border-b-2 border-[#0067B1] shrink-0">
             <i class="fa-solid fa-chart-pie"></i><span>Dashboard</span>
           </button>
-          <button onclick="showTab('attendance')" id="tab-btn-attendance" class="tab-btn px-2.5 py-1.5 rounded-md flex items-center space-x-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0">
+          <button onclick="showTab('attendance')" id="tab-btn-attendance" class="tab-btn hidden px-2.5 py-1.5 rounded-md flex items-center space-x-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0" style="display:none;">
             <i class="fa-solid fa-clipboard-user text-[#0067B1]"></i><span>Attendance</span>
           </button>
           <button onclick="showTab('nominations')" id="tab-btn-nominations" class="tab-btn px-2.5 py-1.5 rounded-md flex items-center space-x-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0">
@@ -280,7 +280,7 @@
       <!-- ============================================== -->
       <!-- CHARTS CONTAINER (VISIBLE TO TPS ADMIN & ABOVE GL) -->
       <!-- ============================================== -->
-      <div id="dashboard-graphs-container" class="space-y-3">
+      <div id="dashboard-graphs-container" class="space-y-3 hidden" style="display:none;">
 
         <!-- Charts Row 1: LEADERSHIP CERTIFICATION (Total GL's vs Certified GL's & Total TL's vs Certified TL's) -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -337,7 +337,7 @@
                 </div>
                 <p class="text-[10px] text-slate-400 mt-0.5">Associates vs certified practitioners</p>
               </div>
-              <span class="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-semibold">8 Departments</span>
+              <span id="stat-dept-count-badge" class="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-semibold">Departments</span>
             </div>
             <div class="h-56 relative">
               <canvas id="chart-dept-wise"></canvas>
@@ -385,11 +385,11 @@
 
           <!-- Minimal Metric Counters -->
           <div class="flex items-center space-x-4 text-xs font-semibold">
-            <span class="text-slate-600">Total Proposed: <b id="stat-total-nominations" class="text-slate-900">102</b></span>
+            <span class="text-slate-600">Total Proposed: <b id="stat-total-nominations" class="text-slate-900">0</b></span>
             <span class="text-slate-300">|</span>
-            <span class="text-[#0067B1]">Enrolled in Batch: <b id="stat-enrolled-nominations" class="text-[#0067B1]">34</b></span>
+            <span class="text-[#0067B1]">Enrolled in Batch: <b id="stat-enrolled-nominations" class="text-[#0067B1]">0</b></span>
             <span class="text-slate-300">|</span>
-            <span class="text-emerald-700">Completed: <b id="stat-completed-nominations" class="text-emerald-700">32</b></span>
+            <span class="text-emerald-700">Completed: <b id="stat-completed-nominations" class="text-emerald-700">0</b></span>
           </div>
 
           <!-- Suggestion Graph Canvas -->
@@ -525,17 +525,17 @@
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <div class="bg-white p-2.5 rounded-xl border border-slate-200 shadow-xs">
           <span id="att-stat-pct-label" class="text-[10px] font-bold text-slate-500 uppercase">Batch Attendance</span>
-          <div id="att-stat-pct" class="text-lg font-black text-[#0067B1] mt-0.5">94.4%</div>
+          <div id="att-stat-pct" class="text-lg font-black text-[#0067B1] mt-0.5">0.0%</div>
           <span class="text-[10px] text-emerald-600 font-medium">Benchmark ≥ 80%</span>
         </div>
         <div class="bg-white p-2.5 rounded-xl border border-slate-200 shadow-xs">
           <span id="att-stat-enrolled-label" class="text-[10px] font-bold text-slate-500 uppercase">Enrolled Trainees</span>
-          <div id="att-stat-enrolled" class="text-lg font-black text-slate-900 mt-0.5">18</div>
+          <div id="att-stat-enrolled" class="text-lg font-black text-slate-900 mt-0.5">0</div>
           <span class="text-[10px] text-slate-500">Allocated Candidates</span>
         </div>
         <div class="bg-white p-2.5 rounded-xl border border-slate-200 shadow-xs">
           <span id="att-stat-eligible-label" class="text-[10px] font-bold text-slate-500 uppercase">Eligible for Exam</span>
-          <div id="att-stat-eligible" class="text-lg font-black text-emerald-600 mt-0.5">18 / 18</div>
+          <div id="att-stat-eligible" class="text-lg font-black text-emerald-600 mt-0.5">0 / 0</div>
           <span class="text-[10px] text-emerald-600 font-medium">100% On Track</span>
         </div>
         <div class="bg-white p-2.5 rounded-xl border border-slate-200 shadow-xs">
@@ -2649,6 +2649,8 @@
           const dLabels = statsData.dept_stats.map(d => d.department);
           const dTotals = statsData.dept_stats.map(d => d.total);
           const dCerts = statsData.dept_stats.map(d => d.certified);
+          const deptCountEl = document.getElementById('stat-dept-count-badge');
+          if (deptCountEl) deptCountEl.innerText = `${dLabels.length} Departments`;
 
           chartDeptWise = new Chart(deptCtx, {
             type: 'bar',
@@ -2934,12 +2936,6 @@
       const isLeadership = currentUser && ['TL', 'GL', 'AM', 'Manager'].includes(currentUser.hierarchy_role);
 
       const batchSelect = document.getElementById('att-batch-select');
-      if (isEmployee && batchSelect && !batchCode) {
-        if ((currentUser.hierarchy_role === 'AE' || currentUser.hierarchy_role === 'WT') && batchSelect.value !== 'BATCH-2026-Q3-03') {
-          batchSelect.value = 'BATCH-2026-Q3-03';
-        }
-      }
-
       const bCode = batchCode || (batchSelect ? batchSelect.value : currentBatchCode);
       currentBatchCode = bCode;
 
