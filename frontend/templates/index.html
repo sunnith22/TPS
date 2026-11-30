@@ -1763,7 +1763,11 @@
                 loginEl.classList.add('hidden');
                 loginEl.style.display = 'none';
               }
-              await applyUserState(currentUser);
+              try {
+                await applyUserState(currentUser);
+              } catch (stateErr) {
+                console.error("Error applying user state on session restore:", stateErr);
+              }
               return;
             }
           }
@@ -1835,7 +1839,11 @@
         }
         if (btn) btn.disabled = false;
 
-        await applyUserState(currentUser);
+        try {
+          await applyUserState(currentUser);
+        } catch (stateErr) {
+          console.error("Error applying user state:", stateErr);
+        }
       } catch (err) {
         console.error("Login error:", err);
         if (errBox) {
@@ -2271,14 +2279,15 @@
     // ==========================================
     // SUBORDINATES PERFORMANCE MATRIX
     // ==========================================
+    let subDisplayLimit = 50;
+
     function renderSubordinatesTable() {
       const tbody = document.getElementById('subordinates-tbody');
       if (!tbody) return;
-      tbody.innerHTML = '';
 
-      let list = subordinatesData;
+      let list = subordinatesData || [];
       if (currentSubRoleFilter !== 'ALL') {
-        list = subordinatesData.filter(s => s.hierarchy_role === currentSubRoleFilter);
+        list = list.filter(s => s.hierarchy_role === currentSubRoleFilter);
       }
 
       if (list.length === 0) {
@@ -2304,7 +2313,8 @@
         'TPS_OFFICE': 'bg-orange-100 text-orange-800'
       };
 
-      list.forEach(s => {
+      const displayList = list.slice(0, subDisplayLimit);
+      const rows = displayList.map(s => {
         let levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-slate-100 text-slate-600">L1</span>';
         if (s.current_level === 2) levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-100 text-[#0067B1]">L2</span>';
         if (s.current_level === 3) levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">L3</span>';
@@ -2323,25 +2333,25 @@
 
         const roleStyle = roleBadgeStyles[s.hierarchy_role] || 'bg-slate-100 text-slate-700';
 
-        tbody.innerHTML += `
+        return `
           <tr class="hover:bg-slate-50 transition cursor-pointer" onclick="inspectSubordinateJourney(${s.id})">
             <td class="p-2">
-              <div class="font-bold text-slate-900 leading-tight">${s.name}</div>
-              <div class="font-mono text-[9px] text-slate-400">#${s.emp_no}</div>
+              <div class="font-bold text-slate-900 leading-tight">${s.name || ''}</div>
+              <div class="font-mono text-[9px] text-slate-400">#${s.emp_no || ''}</div>
             </td>
             <td class="p-2 text-center">
-              <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase ${roleStyle}">${s.hierarchy_role}</span>
+              <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase ${roleStyle}">${s.hierarchy_role || ''}</span>
             </td>
             <td class="p-2">
-              <div class="font-medium text-slate-800">${s.working_area}</div>
-              <div class="text-[10px] text-slate-400">${s.designation}</div>
+              <div class="font-medium text-slate-800">${s.working_area || ''}</div>
+              <div class="text-[10px] text-slate-400">${s.designation || ''}</div>
             </td>
-            <td class="p-2 text-slate-600">${s.boss_name}</td>
+            <td class="p-2 text-slate-600">${s.boss_name || '-'}</td>
             <td class="p-2 text-center">${levelTag}</td>
             <td class="p-2 text-center">${trnBadge}</td>
             <td class="p-2 text-center">${postTestBadge}</td>
             <td class="p-2 text-center">${asgnBadge}</td>
-            <td class="p-2 text-center font-bold text-slate-800">${s.kaizens_approved}</td>
+            <td class="p-2 text-center font-bold text-slate-800">${s.kaizens_approved || 0}</td>
             <td class="p-2 text-center">
               <button type="button" onclick="event.stopPropagation(); inspectSubordinateJourney(${s.id})" class="px-2 py-0.5 bg-slate-100 hover:bg-[#0067B1] text-slate-700 hover:text-white rounded text-[10px] font-semibold transition">
                 Inspect
@@ -2350,6 +2360,24 @@
           </tr>
         `;
       });
+
+      if (list.length > subDisplayLimit) {
+        rows.push(`
+          <tr>
+            <td colspan="10" class="p-3 text-center bg-slate-50 text-xs">
+              <span class="text-slate-500 mr-2 font-medium">Showing ${subDisplayLimit} of ${list.length} associates</span>
+              <button onclick="subDisplayLimit += 100; renderSubordinatesTable();" class="px-3 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded text-slate-700 font-bold shadow-xs">
+                Load More (+100)
+              </button>
+              <button onclick="subDisplayLimit = ${list.length}; renderSubordinatesTable();" class="ml-2 px-3 py-1 bg-[#0067B1] hover:bg-[#004F8A] text-white rounded font-bold shadow-xs">
+                Show All (${list.length})
+              </button>
+            </td>
+          </tr>
+        `);
+      }
+
+      tbody.innerHTML = rows.join('');
     }
 
     function filterSubordinatesByRole(role) {
@@ -2514,195 +2542,212 @@
       if (!statsData || !statsData.can_view_graphs) return;
 
       // 1. TOTAL GL's VS CERTIFIED GL's CHART
-      const glCtx = document.getElementById('chart-gl-certification');
-      if (glCtx && statsData.gl_stats) {
-        if (chartGlCert) chartGlCert.destroy();
-        const glTotalEl = document.getElementById('stat-gl-total');
-        if (glTotalEl) glTotalEl.innerText = statsData.gl_stats.total_gl;
-        const glCertEl = document.getElementById('stat-gl-certified');
-        if (glCertEl) glCertEl.innerText = statsData.gl_stats.certified_gl;
-        const glPctEl = document.getElementById('stat-gl-pct');
-        if (glPctEl) glPctEl.innerText = statsData.gl_stats.percentage + '%';
+      try {
+        const glCtx = document.getElementById('chart-gl-certification');
+        if (glCtx && statsData.gl_stats) {
+          if (chartGlCert) chartGlCert.destroy();
+          const glTotalEl = document.getElementById('stat-gl-total');
+          if (glTotalEl) glTotalEl.innerText = statsData.gl_stats.total_gl;
+          const glCertEl = document.getElementById('stat-gl-certified');
+          if (glCertEl) glCertEl.innerText = statsData.gl_stats.certified_gl;
+          const glPctEl = document.getElementById('stat-gl-pct');
+          if (glPctEl) glPctEl.innerText = statsData.gl_stats.percentage + '%';
 
-        chartGlCert = new Chart(glCtx, {
-          type: 'bar',
-          data: {
-            labels: ['Group Leaders (GL) Total', 'Certified GLs', 'In Progress'],
-            datasets: [{
-              label: 'Group Leaders',
-              data: [statsData.gl_stats.total_gl, statsData.gl_stats.certified_gl, statsData.gl_stats.pending_gl],
-              backgroundColor: ['#0067B1', '#10B981', '#CBD5E1'],
-              borderRadius: 5,
-              barPercentage: 0.55
-            }]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              y: { beginAtZero: true, max: 10, ticks: { stepSize: 2 } }
+          chartGlCert = new Chart(glCtx, {
+            type: 'bar',
+            data: {
+              labels: ['Group Leaders (GL) Total', 'Certified GLs', 'In Progress'],
+              datasets: [{
+                label: 'Group Leaders',
+                data: [statsData.gl_stats.total_gl, statsData.gl_stats.certified_gl, statsData.gl_stats.pending_gl],
+                backgroundColor: ['#0067B1', '#10B981', '#CBD5E1'],
+                borderRadius: 5,
+                barPercentage: 0.55
+              }]
             },
-            plugins: {
-              legend: { display: false },
-              tooltip: {
-                callbacks: {
-                  afterLabel: (ctx) => {
-                    if (ctx.dataIndex === 1) return `Certification Rate: ${statsData.gl_stats.percentage}%`;
-                    return '';
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              scales: {
+                y: { beginAtZero: true, ticks: { precision: 0 } }
+              },
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  callbacks: {
+                    afterLabel: (ctx) => {
+                      if (ctx.dataIndex === 1) return `Certification Rate: ${statsData.gl_stats.percentage}%`;
+                      return '';
+                    }
                   }
                 }
               }
             }
-          }
-        });
+          });
+        }
+      } catch (errGl) {
+        console.error("GL Chart error:", errGl);
       }
 
       // 2. TOTAL TL's VS CERTIFIED TL's CHART
-      const tlCtx = document.getElementById('chart-tl-certification');
-      if (tlCtx && statsData.tl_stats) {
-        if (chartTlCert) chartTlCert.destroy();
-        const tlTotalEl = document.getElementById('stat-tl-total');
-        if (tlTotalEl) tlTotalEl.innerText = statsData.tl_stats.total_tl;
-        const tlCertEl = document.getElementById('stat-tl-certified');
-        if (tlCertEl) tlCertEl.innerText = statsData.tl_stats.certified_tl;
-        const tlPctEl = document.getElementById('stat-tl-pct');
-        if (tlPctEl) tlPctEl.innerText = statsData.tl_stats.percentage + '%';
+      try {
+        const tlCtx = document.getElementById('chart-tl-certification');
+        if (tlCtx && statsData.tl_stats) {
+          if (chartTlCert) chartTlCert.destroy();
+          const tlTotalEl = document.getElementById('stat-tl-total');
+          if (tlTotalEl) tlTotalEl.innerText = statsData.tl_stats.total_tl;
+          const tlCertEl = document.getElementById('stat-tl-certified');
+          if (tlCertEl) tlCertEl.innerText = statsData.tl_stats.certified_tl;
+          const tlPctEl = document.getElementById('stat-tl-pct');
+          if (tlPctEl) tlPctEl.innerText = statsData.tl_stats.percentage + '%';
 
-        const areaLabels = (statsData.tl_stats.area_breakdown || []).map(a => a.area);
-        const totals = (statsData.tl_stats.area_breakdown || []).map(a => a.total);
-        const certs = (statsData.tl_stats.area_breakdown || []).map(a => a.certified);
+          const areaLabels = (statsData.tl_stats.area_breakdown || []).map(a => a.area);
+          const totals = (statsData.tl_stats.area_breakdown || []).map(a => a.total);
+          const certs = (statsData.tl_stats.area_breakdown || []).map(a => a.certified);
 
-        chartTlCert = new Chart(tlCtx, {
-          type: 'bar',
-          data: {
-            labels: areaLabels,
-            datasets: [
-              {
-                label: 'Total TLs',
-                data: totals,
-                backgroundColor: '#94A3B8',
-                borderRadius: 3
-              },
-              {
-                label: 'Certified TLs',
-                data: certs,
-                backgroundColor: '#0067B1',
-                borderRadius: 3
-              }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              x: { ticks: { font: { size: 9 }, maxRotation: 20, minRotation: 0 } },
-              y: { beginAtZero: true, ticks: { precision: 0 } }
+          chartTlCert = new Chart(tlCtx, {
+            type: 'bar',
+            data: {
+              labels: areaLabels,
+              datasets: [
+                {
+                  label: 'Total TLs',
+                  data: totals,
+                  backgroundColor: '#94A3B8',
+                  borderRadius: 3
+                },
+                {
+                  label: 'Certified TLs',
+                  data: certs,
+                  backgroundColor: '#0067B1',
+                  borderRadius: 3
+                }
+              ]
             },
-            plugins: {
-              legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              scales: {
+                x: { ticks: { font: { size: 9 }, maxRotation: 20, minRotation: 0 } },
+                y: { beginAtZero: true, ticks: { precision: 0 } }
+              },
+              plugins: {
+                legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+              }
             }
-          }
-        });
+          });
+        }
+      } catch (errTl) {
+        console.error("TL Chart error:", errTl);
       }
 
       // 3. DEPARTMENT-WISE COMPETENCY (DEPT WISE) CHART
-      const deptCtx = document.getElementById('chart-dept-wise');
-      if (deptCtx && statsData.dept_stats) {
-        if (chartDeptWise) chartDeptWise.destroy();
-        const dLabels = statsData.dept_stats.map(d => d.department);
-        const dTotals = statsData.dept_stats.map(d => d.total);
-        const dCerts = statsData.dept_stats.map(d => d.certified);
+      try {
+        const deptCtx = document.getElementById('chart-dept-wise');
+        if (deptCtx && statsData.dept_stats) {
+          if (chartDeptWise) chartDeptWise.destroy();
+          const dLabels = statsData.dept_stats.map(d => d.department);
+          const dTotals = statsData.dept_stats.map(d => d.total);
+          const dCerts = statsData.dept_stats.map(d => d.certified);
 
-        chartDeptWise = new Chart(deptCtx, {
-          type: 'bar',
-          data: {
-            labels: dLabels,
-            datasets: [
-              {
-                label: 'Total Associates',
-                data: dTotals,
-                backgroundColor: '#64748B',
-                borderRadius: 3
-              },
-              {
-                label: 'Certified Practitioners',
-                data: dCerts,
-                backgroundColor: '#EA7625',
-                borderRadius: 3
-              }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              x: { ticks: { font: { size: 8.5 }, maxRotation: 25, minRotation: 0 } },
-              y: { beginAtZero: true, ticks: { precision: 0 } }
+          chartDeptWise = new Chart(deptCtx, {
+            type: 'bar',
+            data: {
+              labels: dLabels,
+              datasets: [
+                {
+                  label: 'Total Associates',
+                  data: dTotals,
+                  backgroundColor: '#64748B',
+                  borderRadius: 3
+                },
+                {
+                  label: 'Certified Practitioners',
+                  data: dCerts,
+                  backgroundColor: '#EA7625',
+                  borderRadius: 3
+                }
+              ]
             },
-            plugins: {
-              legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              scales: {
+                x: { ticks: { font: { size: 8.5 }, maxRotation: 25, minRotation: 0 } },
+                y: { beginAtZero: true, ticks: { precision: 0 } }
+              },
+              plugins: {
+                legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+              }
             }
-          }
-        });
+          });
+        }
+      } catch (errDept) {
+        console.error("Dept Chart error:", errDept);
       }
 
       // 4. MONTH VS MONTH (CERTIFIED ASSOCIATES IN EACH MONTH) CHART
-      const monthCtx = document.getElementById('chart-month-vs-month');
-      if (monthCtx && statsData.month_stats) {
-        if (chartMonthVsMonth) chartMonthVsMonth.destroy();
-        const mLabels = statsData.month_stats.months;
-        const mNew = statsData.month_stats.certified_each_month;
-        const mCum = statsData.month_stats.cumulative_certified;
+      try {
+        const monthCtx = document.getElementById('chart-month-vs-month');
+        if (monthCtx && statsData.month_stats) {
+          if (chartMonthVsMonth) chartMonthVsMonth.destroy();
+          const mLabels = statsData.month_stats.months;
+          const mNew = statsData.month_stats.certified_each_month;
+          const mCum = statsData.month_stats.cumulative_certified;
 
-        chartMonthVsMonth = new Chart(monthCtx, {
-          data: {
-            labels: mLabels,
-            datasets: [
-              {
-                type: 'bar',
-                label: 'Monthly Certified (MoM)',
-                data: mNew,
-                backgroundColor: '#0067B1',
-                borderRadius: 4,
-                yAxisID: 'y'
-              },
-              {
-                type: 'line',
-                label: 'Cumulative Certified',
-                data: mCum,
-                borderColor: '#10B981',
-                backgroundColor: '#10B981',
-                borderWidth: 2,
-                pointRadius: 3,
-                tension: 0.25,
-                yAxisID: 'y1'
-              }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              y: {
-                beginAtZero: true,
-                position: 'left',
-                title: { display: true, text: 'Monthly New', font: { size: 9 } },
-                ticks: { precision: 0, font: { size: 9 } }
-              },
-              y1: {
-                beginAtZero: true,
-                position: 'right',
-                grid: { drawOnChartArea: false },
-                title: { display: true, text: 'Cumulative', font: { size: 9 } },
-                ticks: { precision: 0, font: { size: 9 } }
-              },
-              x: { ticks: { font: { size: 9 } } }
+          chartMonthVsMonth = new Chart(monthCtx, {
+            type: 'bar',
+            data: {
+              labels: mLabels,
+              datasets: [
+                {
+                  type: 'bar',
+                  label: 'Monthly Certified (MoM)',
+                  data: mNew,
+                  backgroundColor: '#0067B1',
+                  borderRadius: 4,
+                  yAxisID: 'y'
+                },
+                {
+                  type: 'line',
+                  label: 'Cumulative Certified',
+                  data: mCum,
+                  borderColor: '#10B981',
+                  backgroundColor: '#10B981',
+                  borderWidth: 2,
+                  pointRadius: 3,
+                  tension: 0.25,
+                  yAxisID: 'y1'
+                }
+              ]
             },
-            plugins: {
-              legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              scales: {
+                y: {
+                  beginAtZero: true,
+                  position: 'left',
+                  title: { display: true, text: 'Monthly New', font: { size: 9 } },
+                  ticks: { precision: 0, font: { size: 9 } }
+                },
+                y1: {
+                  beginAtZero: true,
+                  position: 'right',
+                  grid: { drawOnChartArea: false },
+                  title: { display: true, text: 'Cumulative', font: { size: 9 } },
+                  ticks: { precision: 0, font: { size: 9 } }
+                },
+                x: { ticks: { font: { size: 9 } } }
+              },
+              plugins: {
+                legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } }
+              }
             }
-          }
-        });
+          });
+        }
+      } catch (errMonth) {
+        console.error("Month Chart error:", errMonth);
       }
     }
 
@@ -3156,17 +3201,15 @@
         const promoSel = document.getElementById('promotion-emp-select');
         const modalSel = document.getElementById('modal-komarigoto-emp');
         
-        if (journeySel) journeySel.innerHTML = '';
-        if (promoSel) promoSel.innerHTML = '';
-        if (modalSel) modalSel.innerHTML = '';
-
+        let opts = '';
         employeesData.forEach(e => {
           const isMe = (currentUser && e.emp_no === currentUser.emp_no) ? ' [YOU]' : '';
-          const opt = `<option value="${e.id}">${e.name} (${e.emp_no}) - ${e.hierarchy_role} [${e.working_area}]${isMe}</option>`;
-          if (journeySel) journeySel.innerHTML += opt;
-          if (promoSel) promoSel.innerHTML += opt;
-          if (modalSel) modalSel.innerHTML += opt;
+          opts += `<option value="${e.id}">${e.name} (${e.emp_no}) - ${e.hierarchy_role} [${e.working_area || ''}]${isMe}</option>`;
         });
+
+        if (journeySel) journeySel.innerHTML = opts;
+        if (promoSel) promoSel.innerHTML = opts;
+        if (modalSel) modalSel.innerHTML = opts;
 
         if (employeesData.length > 0) {
           let targetEmp = null;
@@ -3754,10 +3797,11 @@
     // ==========================================
     // SKILL MATRIX
     // ==========================================
-        function renderSkillMatrix(employees) {
+    let skillMatrixLimit = 50;
+
+    function renderSkillMatrix(employees) {
       const tbody = document.getElementById('skill-matrix-tbody') || document.getElementById('skill-matrix-body');
       if (!tbody) return;
-      tbody.innerHTML = '';
 
       const list = employees || [];
       if (list.length === 0) {
@@ -3765,7 +3809,8 @@
         return;
       }
 
-      list.forEach(e => {
+      const displayList = list.slice(0, skillMatrixLimit);
+      const rows = displayList.map(e => {
         let levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-slate-100 text-slate-600">L1</span>';
         if (e.current_level === 2) levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-100 text-[#0067B1]">L2</span>';
         if (e.current_level === 3) levelTag = '<span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">L3</span>';
@@ -3777,7 +3822,7 @@
         let certBadge = e.practitioner_certified === 1 ? '<i class="fa-solid fa-certificate text-[#0067B1]"></i>' : '<span class="text-slate-400">-</span>';
         let jishukenBadge = (e.jishuken_1 + e.jishuken_2) > 0 ? `<span class="font-bold text-indigo-600">${e.jishuken_1 + e.jishuken_2}/2</span>` : '<span class="text-slate-400">0/2</span>';
 
-        tbody.innerHTML += `
+        return `
           <tr class="hover:bg-slate-50 transition cursor-pointer" onclick="selectEmployeeFromMatrix(${e.id})">
             <td class="p-2.5 font-mono font-bold text-slate-800">${e.emp_no}</td>
             <td class="p-2.5 font-bold text-slate-900">${e.name}</td>
@@ -3798,6 +3843,24 @@
           </tr>
         `;
       });
+
+      if (list.length > skillMatrixLimit) {
+        rows.push(`
+          <tr>
+            <td colspan="14" class="p-3 text-center bg-slate-50 text-xs">
+              <span class="text-slate-500 mr-2 font-medium">Showing ${skillMatrixLimit} of ${list.length} associates</span>
+              <button onclick="skillMatrixLimit += 100; renderSkillMatrix(employeesData);" class="px-3 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded text-slate-700 font-bold shadow-xs">
+                Load More (+100)
+              </button>
+              <button onclick="skillMatrixLimit = ${list.length}; renderSkillMatrix(employeesData);" class="ml-2 px-3 py-1 bg-[#0067B1] hover:bg-[#004F8A] text-white rounded font-bold shadow-xs">
+                Show All (${list.length})
+              </button>
+            </td>
+          </tr>
+        `);
+      }
+
+      tbody.innerHTML = rows.join('');
     }
 
     function filterSkillMatrix() {
