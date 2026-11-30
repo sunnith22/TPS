@@ -54,16 +54,22 @@ if config.AUTO_SYNC_ON_STARTUP and (config.TIEI_EMP_API_URL or os.path.exists(ge
 def get_subordinate_emp_nos(cursor, supervisor_emp_no):
     subordinates = []
     current_layer = [supervisor_emp_no]
+    visited = {supervisor_emp_no}
     while current_layer:
         placeholders = ','.join(['?'] * len(current_layer))
         rows = cursor.execute(
             f"SELECT emp_no FROM employees WHERE reports_to_emp_no IN ({placeholders})",
             current_layer
         ).fetchall()
-        next_layer = [r[0] for r in rows if r[0] not in subordinates and r[0] != supervisor_emp_no]
+        next_layer = []
+        for r in rows:
+            val = r['emp_no'] if isinstance(r, dict) else r[0]
+            if val and val not in visited:
+                visited.add(val)
+                subordinates.append(val)
+                next_layer.append(val)
         if not next_layer:
             break
-        subordinates.extend(next_layer)
         current_layer = next_layer
     return subordinates
 
@@ -204,6 +210,26 @@ def api_login():
 
     emp_dict = dict(emp)
 
+    # Check if enrolled in any training batch or authorized to view attendance
+    is_enrolled = False
+    if emp_dict.get('hierarchy_role') in ['TPS_COORDINATOR', 'TPS_OFFICE', 'TRAINER']:
+        is_enrolled = True
+    elif emp_dict.get('training_status', 0) >= 1:
+        is_enrolled = True
+    else:
+        att_row = cursor.execute('SELECT COUNT(*) FROM training_attendance WHERE emp_id = ? OR emp_no = ?', (emp_dict['id'], emp_dict['emp_no'])).fetchone()
+        att_cnt = att_row[0] if att_row else 0
+        if att_cnt > 0:
+            is_enrolled = True
+        else:
+            nom_row = cursor.execute("SELECT COUNT(*) FROM department_nominations WHERE emp_no = ? AND status IN ('Enrolled in Batch', 'Training Completed', 'Enrolled', 'Completed', 'Approved')", (emp_dict['emp_no'],)).fetchone()
+            nom_cnt = nom_row[0] if nom_row else 0
+            if nom_cnt > 0:
+                is_enrolled = True
+
+    emp_dict['is_enrolled'] = is_enrolled
+    emp_dict['is_enrolled_in_batch'] = is_enrolled
+
     # Fetch recursive subordinates for this user
     sub_emp_nos = get_subordinate_emp_nos(cursor, emp_dict['emp_no'])
 
@@ -218,6 +244,7 @@ def api_login():
     return jsonify({
         "success": True,
         "user": emp_dict,
+        "is_enrolled": is_enrolled,
         "subordinate_emp_nos": sub_emp_nos,
         "subordinates_count": len(sub_emp_nos),
         "boss": boss_info
@@ -315,18 +342,41 @@ def api_sync_status():
 # Subordinate-Aware Stats Endpoint
 @app.route('/api/stats')
 def get_stats():
-    supervisor = request.args.get('supervisor') or request.args.get('current_user')
+    supervisor = request.args.get('supervisor') or request.args.get('current_user') or request.args.get('emp_no')
     conn = get_db()
     cursor = conn.cursor()
 
+    can_view_graphs = True
+    is_admin = False
     allowed_emp_nos = None
+    viewer_role = "ADMIN"
+    viewer_name = "TPS Administration"
+
     if supervisor:
-        sub_nos = get_subordinate_emp_nos(cursor, supervisor)
-        if sub_nos:
-            allowed_emp_nos = sub_nos
-        else:
-            # If user has no subordinates (e.g. WT), stats reflect their own personal performance
-            allowed_emp_nos = [supervisor]
+        user_row = cursor.execute("SELECT emp_no, name, hierarchy_role, hierarchy_rank FROM employees WHERE emp_no = ?", (supervisor,)).fetchone()
+        if user_row:
+            u_role = user_row['hierarchy_role'] if isinstance(user_row, dict) else user_row[2]
+            u_rank = user_row['hierarchy_rank'] if isinstance(user_row, dict) else user_row[3]
+            viewer_name = user_row['name'] if isinstance(user_row, dict) else user_row[1]
+            viewer_role = u_role
+
+            if u_role == 'TPS_COORDINATOR' or supervisor in ('TPS001', '25308'):
+                # TPS Coordinator has full admin access to view all company data
+                is_admin = True
+                can_view_graphs = True
+                allowed_emp_nos = None
+            elif u_role in ('Manager', 'AM') or (u_rank is not None and u_rank in (1, 2)):
+                # Above GL level: can see graphs, scoped strictly to their recursive subordinates
+                can_view_graphs = True
+                is_admin = False
+                sub_nos = get_subordinate_emp_nos(cursor, supervisor)
+                allowed_emp_nos = [supervisor] + sub_nos
+            else:
+                # GL, TL, AE: NOT above GL level, graphs are hidden
+                can_view_graphs = False
+                is_admin = False
+                sub_nos = get_subordinate_emp_nos(cursor, supervisor)
+                allowed_emp_nos = [supervisor] + sub_nos
 
     scope_where = ""
     params = []
@@ -357,7 +407,7 @@ def get_stats():
     total_kaizens_sub = kaizen_totals[0] or 0
     total_kaizens_app = kaizen_totals[1] or 0
     total_savings = kaizen_totals[2] or 0
-    avg_kpi = round(kaizen_totals[3] or 75.0, 1)
+    avg_kpi = round(kaizen_totals[3] or 70.0, 1)
 
     # Area distribution
     area_rows = cursor.execute(f'''
@@ -367,6 +417,8 @@ def get_stats():
                AVG(kpi_score) as avg_kpi
         FROM employees{scope_where}
         GROUP BY working_area
+        ORDER BY total DESC
+        LIMIT 10
     ''', params).fetchall()
     area_stats = [dict(r) for r in area_rows]
 
@@ -389,18 +441,19 @@ def get_stats():
     # 1. Department-wise breakdown (Dept Wise)
     dept_map = {
         'Engine Assembly': "working_area LIKE '%ASSY%'",
-        'GD Head Machining': "working_area = 'HEAD'",
-        'GD Crank Machining': "working_area = 'CRANK'",
-        'GD Block Machining': "working_area = 'BLOCK'",
-        'Quality Assurance': "working_area IN ('DC', 'QA')",
-        'Maintenance (TPM)': "working_area IN ('TOOL MGT', 'MAINTENANCE')",
-        'Production Engineering': "working_area IN ('MEG', 'PE')",
-        'Supply Chain & Logistics': "working_area IN ('LINE SUPPLY', 'LOGISTICS')"
+        'GD Head Machining': "working_area LIKE '%HEAD%'",
+        'GD Crank Machining': "working_area LIKE '%CRANK%'",
+        'GD Block Machining': "working_area LIKE '%BLOCK%'",
+        'Quality Assurance': "(working_area LIKE '%QC%' OR working_area LIKE '%QA%' OR working_area LIKE '%QE%')",
+        'Maintenance (TPM)': "(working_area LIKE '%MAINTENANCE%' OR working_area LIKE '%TOOL%')",
+        'Production Engineering': "(working_area LIKE '%PE%' OR working_area LIKE '%ENGG%' OR working_area LIKE '%MEG%' OR working_area LIKE '%DEVELOPMENT%')",
+        'Supply Chain & Logistics': "(working_area LIKE '%LOGISTICS%' OR working_area LIKE '%SUPPLY%' OR working_area LIKE '%SCM%' OR working_area LIKE '%PURCHASE%')"
     }
     dept_stats = []
     for d_name, cond in dept_map.items():
-        q = "SELECT COUNT(*), SUM(CASE WHEN current_level >= 2 OR practitioner_certified = 1 THEN 1 ELSE 0 END) FROM employees WHERE " + cond
-        row = cursor.execute(q).fetchone()
+        q_filter = f" WHERE {cond}" + (f" AND emp_no IN ({','.join(['?']*len(allowed_emp_nos))})" if allowed_emp_nos else "")
+        q = f"SELECT COUNT(*), SUM(CASE WHEN current_level >= 2 OR practitioner_certified = 1 THEN 1 ELSE 0 END) FROM employees{q_filter}"
+        row = cursor.execute(q, params if allowed_emp_nos else []).fetchone()
         tot = row[0] or 0
         cert = row[1] or 0
         pct = round((cert / tot * 100), 1) if tot > 0 else 0.0
@@ -412,20 +465,22 @@ def get_stats():
         })
 
     # 2. Total GL's vs Certified GL's
-    gl_row = cursor.execute('''
+    gl_filter = " WHERE hierarchy_role = 'GL'" + (f" AND emp_no IN ({','.join(['?']*len(allowed_emp_nos))})" if allowed_emp_nos else "")
+    gl_row = cursor.execute(f'''
         SELECT COUNT(*),
                SUM(CASE WHEN current_level >= 2 OR practitioner_certified = 1 OR champion_certified = 1 THEN 1 ELSE 0 END)
-        FROM employees WHERE hierarchy_role = 'GL'
-    ''').fetchone()
+        FROM employees{gl_filter}
+    ''', params if allowed_emp_nos else []).fetchone()
     total_gl = gl_row[0] or 0
     cert_gl = gl_row[1] or 0
     pct_gl = round((cert_gl / total_gl * 100), 1) if total_gl > 0 else 0.0
 
-    gl_list_rows = cursor.execute('''
+    gl_list_rows = cursor.execute(f'''
         SELECT emp_no, name, working_area, current_level, practitioner_certified, champion_certified
-        FROM employees WHERE hierarchy_role = 'GL'
+        FROM employees{gl_filter}
         ORDER BY emp_no
-    ''').fetchall()
+        LIMIT 50
+    ''', params if allowed_emp_nos else []).fetchall()
     gl_breakdown = [{
         "emp_no": r['emp_no'],
         "name": r['name'],
@@ -443,23 +498,25 @@ def get_stats():
     }
 
     # 3. Total TL's vs Certified TL's
-    tl_row = cursor.execute('''
+    tl_filter = " WHERE hierarchy_role = 'TL'" + (f" AND emp_no IN ({','.join(['?']*len(allowed_emp_nos))})" if allowed_emp_nos else "")
+    tl_row = cursor.execute(f'''
         SELECT COUNT(*),
                SUM(CASE WHEN current_level >= 2 OR practitioner_certified = 1 OR champion_certified = 1 THEN 1 ELSE 0 END)
-        FROM employees WHERE hierarchy_role = 'TL'
-    ''').fetchone()
+        FROM employees{tl_filter}
+    ''', params if allowed_emp_nos else []).fetchone()
     total_tl = tl_row[0] or 0
     cert_tl = tl_row[1] or 0
     pct_tl = round((cert_tl / total_tl * 100), 1) if total_tl > 0 else 0.0
 
-    tl_area_rows = cursor.execute('''
+    tl_area_rows = cursor.execute(f'''
         SELECT working_area,
                COUNT(*) as total,
                SUM(CASE WHEN current_level >= 2 OR practitioner_certified = 1 OR champion_certified = 1 THEN 1 ELSE 0 END) as cert
-        FROM employees WHERE hierarchy_role = 'TL'
+        FROM employees{tl_filter}
         GROUP BY working_area
         ORDER BY total DESC
-    ''').fetchall()
+        LIMIT 10
+    ''', params if allowed_emp_nos else []).fetchall()
     tl_area_breakdown = [{
         "area": r['working_area'],
         "total": r['total'],
@@ -478,12 +535,14 @@ def get_stats():
     # 4. Month vs Month (Certified Associates in Each Month)
     month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"]
     month_counts_dict = {f"{i:02d}": 0 for i in range(1, 12)}
-    cert_month_rows = cursor.execute('''
+    
+    cert_filter = " WHERE strftime('%Y', issue_date) = '2026'" + (f" AND emp_id IN (SELECT id FROM employees WHERE emp_no IN ({','.join(['?']*len(allowed_emp_nos))}))" if allowed_emp_nos else "")
+    cert_month_rows = cursor.execute(f'''
         SELECT strftime('%m', issue_date) as m, COUNT(*) as cnt
         FROM certifications
-        WHERE strftime('%Y', issue_date) = '2026'
+        {cert_filter}
         GROUP BY m ORDER BY m
-    ''').fetchall()
+    ''', params if allowed_emp_nos else []).fetchall()
     for r in cert_month_rows:
         if r['m'] in month_counts_dict:
             month_counts_dict[r['m']] = r['cnt']
@@ -504,6 +563,12 @@ def get_stats():
     conn.close()
 
     return jsonify({
+        "can_view_graphs": can_view_graphs,
+        "is_admin": is_admin,
+        "scope": "ALL" if allowed_emp_nos is None else "SUBORDINATES",
+        "scoped_count": len(allowed_emp_nos) if allowed_emp_nos else total_emps,
+        "viewer_name": viewer_name,
+        "viewer_role": viewer_role,
         "total_employees": total_emps,
         "trained_employees": trained_emps,
         "assignments_submitted": assignments_sub,
@@ -1123,16 +1188,40 @@ def get_department_nominations_stats():
     conn = get_db()
     cursor = conn.cursor()
 
-    rows = cursor.execute('''
+    supervisor = request.args.get('supervisor') or request.args.get('emp_no') or request.args.get('current_user')
+    where_clause = ""
+    params = []
+    can_view_graphs = True
+
+    if supervisor:
+        sup_clean = str(supervisor).strip().upper()
+        if sup_clean not in ['TPS001', 'TPS_COORDINATOR', 'TPS_OFFICE', 'TRAINER']:
+            sup_emp = cursor.execute('SELECT hierarchy_role, hierarchy_rank FROM employees WHERE UPPER(emp_no) = ?', (sup_clean,)).fetchone()
+            if sup_emp:
+                role = sup_emp['hierarchy_role'] if isinstance(sup_emp, dict) else sup_emp[0]
+                rank = sup_emp['hierarchy_rank'] if isinstance(sup_emp, dict) else sup_emp[1]
+                if role not in ['TPS_COORDINATOR', 'TPS_OFFICE'] and rank > 2:
+                    can_view_graphs = False
+
+                sub_ids = get_subordinate_emp_nos(cursor, sup_clean)
+                if sub_ids:
+                    placeholders = ','.join(['?'] * len(sub_ids))
+                    where_clause = f" WHERE emp_no IN ({placeholders})"
+                    params = list(sub_ids)
+                else:
+                    where_clause = " WHERE 1=0"
+
+    rows = cursor.execute(f'''
         SELECT department,
                COUNT(*) as total_proposed,
                SUM(CASE WHEN status IN ('Enrolled in Batch', 'Training Completed') THEN 1 ELSE 0 END) as enrolled,
                SUM(CASE WHEN status = 'Training Completed' THEN 1 ELSE 0 END) as completed,
                SUM(CASE WHEN status = 'Proposed' THEN 1 ELSE 0 END) as pending_review
         FROM department_nominations
+        {where_clause}
         GROUP BY department
         ORDER BY total_proposed DESC
-    ''').fetchall()
+    ''', params).fetchall()
 
     departments = []
     proposed = []
@@ -1153,6 +1242,7 @@ def get_department_nominations_stats():
 
     conn.close()
     return jsonify({
+        "can_view_graphs": can_view_graphs,
         "departments": departments,
         "proposed": proposed,
         "enrolled": enrolled,

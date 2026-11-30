@@ -19,6 +19,7 @@ import threading
 import urllib.request
 import urllib.error
 import ssl
+from collections import defaultdict
 from datetime import datetime
 
 try:
@@ -125,12 +126,32 @@ def sync_employees_data(conn, records, source_label="API"):
         boss_lookup[row[0]] = row[1]
         existing_roles[row[0]] = row[2]
 
-    # Detect supervisor candidates from records (if people report to them)
-    boss_counts = {}
+    # Build reporting tree across all records to compute dynamic hierarchy
+    boss_to_subs = defaultdict(list)
+    emp_map = {}
     for s in sanitized:
+        emp_map[s['emp_no']] = s
         b_no = s['reports_to_emp_no']
-        if b_no:
-            boss_counts[b_no] = boss_counts.get(b_no, 0) + 1
+        if b_no and b_no != s['emp_no']:
+            boss_to_subs[b_no].append(s['emp_no'])
+
+    # Compute tree heights from bottom (leaves = 0)
+    height_memo = {}
+    def get_height(emp_no, memo, visited=None):
+        if visited is None: visited = set()
+        if emp_no in memo: return memo[emp_no]
+        if emp_no in visited: return 0
+        visited.add(emp_no)
+        children = boss_to_subs.get(emp_no, [])
+        if not children:
+            memo[emp_no] = 0
+            return 0
+        h = 1 + max(get_height(c, memo, visited.copy()) for c in children)
+        memo[emp_no] = h
+        return h
+
+    for emp_no in emp_map:
+        get_height(emp_no, height_memo)
 
     inserted = 0
     updated = 0
@@ -142,6 +163,33 @@ def sync_employees_data(conn, records, source_label="API"):
         working_area = s['working_area']
         dept_code = s['dept_code']
         email = s['email']
+
+        # Determine hierarchy role, rank and designation dynamically
+        h = height_memo.get(emp_no, 0)
+        if emp_no in ('TPS001', '25308'):
+            role = 'TPS_COORDINATOR'
+            rank = 7
+            designation = 'TPS Coordinator'
+        elif h >= 4:
+            role = 'Manager'
+            rank = 1
+            designation = 'Section Manager / HOD' if h >= 5 else 'Manager'
+        elif h == 3:
+            role = 'AM'
+            rank = 2
+            designation = 'Assistant Manager'
+        elif h == 2:
+            role = 'GL'
+            rank = 3
+            designation = 'Group Leader'
+        elif h == 1:
+            role = 'TL'
+            rank = 4
+            designation = 'Team Leader'
+        else:
+            role = 'AE'
+            rank = 5
+            designation = 'Associate Engineer'
 
         # Determine boss name string
         boss_name = None
@@ -180,24 +228,14 @@ def sync_employees_data(conn, records, source_label="API"):
                     email = ?,
                     reports_to_emp_no = COALESCE(?, reports_to_emp_no),
                     boss_name = COALESCE(?, boss_name),
+                    hierarchy_role = ?,
+                    hierarchy_rank = ?,
+                    designation = ?,
                     last_synced_at = ?
                 WHERE id = ?
-            """, (emp_no, name, working_area, dept_code, final_email, boss_no, final_boss_name, now_iso, emp_id))
+            """, (emp_no, name, working_area, dept_code, final_email, boss_no, final_boss_name, role, rank, designation, now_iso, emp_id))
             updated += 1
         else:
-            # Infer hierarchy role if new
-            role = "AE"
-            rank = 5
-            designation = "Associate Engineer (AE)"
-            if boss_counts.get(emp_no, 0) >= 10:
-                role = "GL"
-                rank = 3
-                designation = "Group Leader"
-            elif boss_counts.get(emp_no, 0) >= 1:
-                role = "TL"
-                rank = 4
-                designation = "Team Leader"
-
             cursor.execute("""
                 INSERT INTO employees (
                     emp_no, name, division, working_area, dept_code, email,
