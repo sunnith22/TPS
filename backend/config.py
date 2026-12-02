@@ -8,16 +8,27 @@ import json
 import os
 from pathlib import Path
 
-# Load .env file if present
+# Load .env file(s) if present: backend/.env overrides workspace root .env cleanly
 BASE_DIR = Path(__file__).resolve().parent
-ENV_FILE = BASE_DIR / '.env'
-if ENV_FILE.exists():
-    with open(ENV_FILE, 'r', encoding='utf-8') as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith('#') and '=' in line:
+ROOT_DIR = BASE_DIR.parent
+
+
+def _load_env_files(paths):
+    for env_path in paths:
+        if not env_path.exists():
+            continue
+        with open(env_path, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                if line.startswith('export '):
+                    line = line[7:].strip()
                 key, val = line.split('=', 1)
                 os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
+
+
+_load_env_files([BASE_DIR / '.env', ROOT_DIR / '.env'])
 
 
 def _parse_json_dict_env(env_name):

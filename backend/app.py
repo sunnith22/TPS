@@ -386,15 +386,15 @@ def api_sync_employees():
     Synchronizes employees from external TIEI Employee Details API.
     Can receive api_url & token in payload or read from environment variables.
     """
-    body = request.json or {}
-    api_url = body.get('api_url') or os.environ.get('TIEI_EMP_API_URL')
-    api_token = body.get('api_token') or os.environ.get('TIEI_EMP_API_KEY')
-    custom_headers = body.get('headers')
+    body = request.get_json(silent=True) or {}
+    api_url = (body.get('api_url') or getattr(config, 'TIEI_EMP_API_URL', '') or os.environ.get('TIEI_EMP_API_URL', '')).strip()
+    api_token = body.get('api_token') or getattr(config, 'TIEI_EMP_API_KEY', '') or os.environ.get('TIEI_EMP_API_KEY', '')
+    custom_headers = body.get('headers') or getattr(config, 'TIEI_EMP_API_HEADERS', {})
 
     if not api_url:
         return jsonify({
             "success": False,
-            "error": "No API URL provided. Please supply 'api_url' in request or set TIEI_EMP_API_URL environment variable."
+            "error": "No API URL provided. Please set TIEI_EMP_API_URL in your .env file."
         }), 400
 
     conn = get_db()
@@ -470,7 +470,7 @@ def api_sync_status():
         "synced_employees": synced_count,
         "employees_with_email": with_email_count,
         "last_synced_at": last_synced or "Not synced yet",
-        "configured_api_url": os.environ.get('TIEI_EMP_API_URL', '')
+        "configured_api_url": bool(getattr(config, 'TIEI_EMP_API_URL', '') or os.environ.get('TIEI_EMP_API_URL', ''))
     })
 
 @app.route('/api/kaizens/sync', methods=['POST'])
