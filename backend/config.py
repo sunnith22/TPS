@@ -1,9 +1,10 @@
 """
-TIEI Employee Details API Backend Configuration
-Configures external HRMS / ERP API connectivity, auto-synchronization on startup,
-periodic background polling, and real-time login resolution.
+TIEI API & Database Backend Configuration
+Configures external HRMS / ERP Employee API (API 1) and Suggestions / Kaizen API (API 2),
+auto-synchronization on startup, periodic background polling, and PostgreSQL/SQLite persistence.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -18,57 +19,57 @@ if ENV_FILE.exists():
                 key, val = line.split('=', 1)
                 os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
 
-# ==============================================================================
-# 1. TIEI HRMS / ERP EMPLOYEE DETAILS API SETTINGS
-# ==============================================================================
-# Set your API endpoint URL here or via TIEI_EMP_API_URL environment variable
-TIEI_EMP_API_URL = os.environ.get(
-    "TIEI_EMP_API_URL",
-    ""  # e.g., "http://10.20.30.40:8080/api/v1/employees" or "https://hrms.tiei.toyota-industries.com/api/employees"
-).strip()
 
-# Optional authentication token / API Key (Bearer Token, Basic Auth, or secret key)
-TIEI_EMP_API_KEY = os.environ.get("TIEI_EMP_API_KEY", "").strip()
-
-# Optional custom HTTP headers (e.g. '{"X-Plant-Code": "TIEI-GD"}')
-TIEI_EMP_API_HEADERS = {}
-custom_headers_env = os.environ.get("TIEI_EMP_API_HEADERS", "").strip()
-if custom_headers_env:
-    import json
+def _parse_json_dict_env(env_name):
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return {}
     try:
-        TIEI_EMP_API_HEADERS = json.loads(custom_headers_env)
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
     except Exception:
-        pass
+        return {}
+
+
+# ==============================================================================
+# 1. API 1 — TIEI HRMS / ERP EMPLOYEE DETAILS API SETTINGS
+# ==============================================================================
+TIEI_EMP_API_URL = os.environ.get("TIEI_EMP_API_URL", "").strip()
+TIEI_EMP_API_KEY = os.environ.get("TIEI_EMP_API_KEY", "").strip()
+TIEI_EMP_API_HEADERS = _parse_json_dict_env("TIEI_EMP_API_HEADERS")
+
+# ==============================================================================
+# 2. API 2 — TIEI SUGGESTIONS / KAIZEN / REMAINING DATA API SETTINGS
+# ==============================================================================
+TIEI_KAIZEN_API_URL = os.environ.get("TIEI_KAIZEN_API_URL", "").strip()
+TIEI_KAIZEN_API_KEY = os.environ.get("TIEI_KAIZEN_API_KEY", "").strip()
+TIEI_KAIZEN_API_HEADERS = _parse_json_dict_env("TIEI_KAIZEN_API_HEADERS")
 
 # Timeout for API HTTP requests in seconds
-API_TIMEOUT_SECONDS = int(os.environ.get("TIEI_EMP_API_TIMEOUT", "15"))
+API_TIMEOUT_SECONDS = int(os.environ.get("TIEI_EMP_API_TIMEOUT", os.environ.get("TIEI_API_TIMEOUT", "45")))
 
 # ==============================================================================
-# 2. AUTOMATIC SYNCHRONIZATION BEHAVIORS
+# 3. AUTOMATIC SYNCHRONIZATION BEHAVIORS
 # ==============================================================================
-# Automatically fetch and sync employee data when the backend starts up
 AUTO_SYNC_ON_STARTUP = os.environ.get("AUTO_SYNC_ON_STARTUP", "true").lower() in ("true", "1", "yes")
-
-# Run periodic background sync every N hours (0 to disable background scheduler)
-BACKGROUND_SYNC_INTERVAL_HOURS = float(os.environ.get("BACKGROUND_SYNC_INTERVAL_HOURS", "4"))
-
-# Real-time resolution: if an employee enters an unknown ID/email at login,
-# automatically query the external API in real time to fetch and register them
+BACKGROUND_SYNC_INTERVAL_HOURS = float(os.environ.get("BACKGROUND_SYNC_INTERVAL_HOURS", "1"))
 DYNAMIC_LOGIN_SYNC = os.environ.get("DYNAMIC_LOGIN_SYNC", "true").lower() in ("true", "1", "yes")
 
-# Path to local JSON fallback/cache file (used when remote API is unreachable or in dev)
 LOCAL_FALLBACK_FILE = os.environ.get(
     "LOCAL_FALLBACK_FILE",
     str(BASE_DIR / "tiei_employees_cache.json")
 )
+KAIZEN_LOCAL_FALLBACK_FILE = os.environ.get(
+    "KAIZEN_LOCAL_FALLBACK_FILE",
+    str(BASE_DIR / "tiei_kaizens_cache.json")
+)
 
 # ==============================================================================
-# 3. POSTGRESQL ENTERPRISE DATABASE SETTINGS
+# 4. POSTGRESQL ENTERPRISE DATABASE SETTINGS
 # ==============================================================================
-# Set your PostgreSQL host, credentials and database name here or in backend/.env
 POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "10.82.126.44").strip()
 POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
 POSTGRES_DB = os.environ.get("POSTGRES_DB", "").strip()
 POSTGRES_USER = os.environ.get("POSTGRES_USER", "").strip()
 POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "").strip()
-
+REQUIRE_POSTGRES = os.environ.get("REQUIRE_POSTGRES", "false").lower() in ("true", "1", "yes")

@@ -35,6 +35,8 @@ def ensure_tables(conn):
         presentation_vp INTEGER DEFAULT 0,
         presentation_dmd INTEGER DEFAULT 0,
         practitioner_certified INTEGER DEFAULT 0,
+        tps_basic_certified INTEGER DEFAULT 0,
+        tps_advance_certified INTEGER DEFAULT 0,
         jishuken_1 INTEGER DEFAULT 0,
         jishuken_2 INTEGER DEFAULT 0,
         champion_eval REAL DEFAULT 0,
@@ -44,7 +46,7 @@ def ensure_tables(conn):
         cost_savings_inr REAL DEFAULT 0,
         kpi_score REAL DEFAULT 70.0,
         hierarchy_role TEXT DEFAULT 'TL',
-        hierarchy_rank INTEGER DEFAULT 4,
+        hierarchy_rank INTEGER DEFAULT 5,
         reports_to_emp_no TEXT,
         gender TEXT DEFAULT 'Male',
         avatar TEXT,
@@ -55,32 +57,18 @@ def ensure_tables(conn):
     )
     ''')
 
-    # 2. Step Evidence Uploads (11-Step Qualification Journey)
-    cursor.execute('''
-    CREATE TABLE IF NOT EXISTS step_evidence (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        emp_id INTEGER,
-        step_num INTEGER,
-        step_title TEXT,
-        filename TEXT,
-        file_url TEXT,
-        file_size TEXT,
-        uploaded_at TEXT,
-        remarks TEXT,
-        FOREIGN KEY (emp_id) REFERENCES employees (id) ON DELETE CASCADE
-    )
-    ''')
-
     # 3. Training Attendance Register
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS training_attendance (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id INTEGER,
+        batch_code TEXT,
         emp_id INTEGER,
         emp_no TEXT,
         emp_name TEXT,
-        batch_code TEXT,
-        attendance_date TEXT,
-        session_name TEXT,
+        department TEXT,
+        session_date TEXT,
+        session_topic TEXT,
         status TEXT,
         marked_by TEXT,
         marked_at TEXT,
@@ -139,6 +127,7 @@ def ensure_tables(conn):
         issue_date TEXT,
         signatory TEXT,
         status TEXT,
+        batch_code TEXT,
         FOREIGN KEY (emp_id) REFERENCES employees (id) ON DELETE CASCADE
     )
     ''')
@@ -149,19 +138,44 @@ def ensure_tables(conn):
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         batch_code TEXT UNIQUE,
         batch_name TEXT,
+        category TEXT DEFAULT 'TPS Basics',
         level_name TEXT,
         module_name TEXT,
         trainer_name TEXT,
         venue TEXT,
         start_date TEXT,
         end_date TEXT,
+        start_time TEXT DEFAULT '09:00',
+        end_time TEXT DEFAULT '17:00',
         capacity INTEGER DEFAULT 20,
         enrolled_count INTEGER DEFAULT 0,
-        status TEXT
+        status TEXT DEFAULT 'Scheduled',
+        created_by TEXT,
+        created_at TEXT
     )
     ''')
 
-    # 8. Amrut Kaizen Integration Table (Populated via Amrut Sync)
+    # 7b. Training Batch Enrollments
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS batch_enrollments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id INTEGER,
+        batch_code TEXT NOT NULL,
+        emp_id INTEGER NOT NULL,
+        emp_no TEXT NOT NULL,
+        emp_name TEXT,
+        hierarchy_role TEXT,
+        working_area TEXT,
+        category TEXT,
+        completion_status TEXT DEFAULT 'Enrolled',
+        enrolled_by TEXT,
+        enrolled_at TEXT,
+        UNIQUE(batch_code, emp_no),
+        FOREIGN KEY (emp_id) REFERENCES employees (id) ON DELETE CASCADE
+    )
+    ''')
+
+    # 8. Amrut / External Suggestion Kaizen Integration Table
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS kaizen_requests (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,9 +192,79 @@ def ensure_tables(conn):
         machine_cost REAL DEFAULT 0,
         total_cost REAL DEFAULT 0,
         status TEXT,
-        request_date TEXT
+        request_date TEXT,
+        month_year TEXT,
+        department_no TEXT,
+        department_name TEXT,
+        points INTEGER DEFAULT 0,
+        actions TEXT,
+        synced_at TEXT
     )
     ''')
+
+    conn.commit()
+
+def _list_columns(conn, table_name):
+    """Cross-database helper to list existing columns for SQLite or PostgreSQL."""
+    cursor = conn.cursor()
+    if getattr(conn, 'is_postgres', False):
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+            (table_name,)
+        )
+        return [r['column_name'] if isinstance(r, dict) else r[0] for r in cursor.fetchall()]
+    cursor.execute(f"PRAGMA table_info({table_name})")
+    return [row[1] if not isinstance(row, dict) else row['name'] for row in cursor.fetchall()]
+
+def ensure_app_schema(conn):
+    """Upgrades existing SQLite/PostgreSQL tables with any newly introduced schema columns."""
+    ensure_tables(conn)
+    cursor = conn.cursor()
+
+    emp_cols = _list_columns(conn, 'employees')
+    if 'tps_basic_certified' not in emp_cols:
+        cursor.execute("ALTER TABLE employees ADD COLUMN tps_basic_certified INTEGER DEFAULT 0")
+    if 'tps_advance_certified' not in emp_cols:
+        cursor.execute("ALTER TABLE employees ADD COLUMN tps_advance_certified INTEGER DEFAULT 0")
+
+    batch_cols = _list_columns(conn, 'training_batches')
+    for col, col_def in [
+        ('batch_name', 'TEXT'),
+        ('category', "TEXT DEFAULT 'TPS Basics'"),
+        ('start_time', "TEXT DEFAULT '09:00'"),
+        ('end_time', "TEXT DEFAULT '17:00'"),
+        ('created_by', 'TEXT'),
+        ('created_at', 'TEXT')
+    ]:
+        if col not in batch_cols:
+            cursor.execute(f"ALTER TABLE training_batches ADD COLUMN {col} {col_def}")
+
+    cert_cols = _list_columns(conn, 'certifications')
+    if 'batch_code' not in cert_cols:
+        cursor.execute("ALTER TABLE certifications ADD COLUMN batch_code TEXT")
+
+    att_cols = _list_columns(conn, 'training_attendance')
+    for col, col_def in [
+        ('batch_id', 'INTEGER'),
+        ('department', 'TEXT'),
+        ('session_date', 'TEXT'),
+        ('session_topic', 'TEXT')
+    ]:
+        if col not in att_cols:
+            cursor.execute(f"ALTER TABLE training_attendance ADD COLUMN {col} {col_def}")
+
+    kzn_cols = _list_columns(conn, 'kaizen_requests')
+    for col, col_def in [
+        ('emp_no', 'TEXT'),
+        ('month_year', 'TEXT'),
+        ('department_no', 'TEXT'),
+        ('department_name', 'TEXT'),
+        ('points', 'INTEGER DEFAULT 0'),
+        ('actions', 'TEXT'),
+        ('synced_at', 'TEXT')
+    ]:
+        if col not in kzn_cols:
+            cursor.execute(f"ALTER TABLE kaizen_requests ADD COLUMN {col} {col_def}")
 
     conn.commit()
 

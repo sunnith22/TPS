@@ -40,8 +40,16 @@ class PostgresCursorWrapper:
         # Convert SQLite ? placeholders to PostgreSQL %s placeholders
         pg_query = query.replace('?', '%s')
         
-        # Handle datetime('now') -> NOW()
-        pg_query = re.sub(r"\bdatetime\('now'\)", "NOW()", pg_query, flags=re.IGNORECASE)
+        # Handle SQLite AUTOINCREMENT in DDL -> SERIAL
+        pg_query = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOCOMMIT\b|\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", pg_query, flags=re.IGNORECASE)
+        # Handle SQLite INSERT OR IGNORE -> ON CONFLICT DO NOTHING
+        if re.search(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", pg_query, flags=re.IGNORECASE):
+            pg_query = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", pg_query, flags=re.IGNORECASE)
+            if not re.search(r"\bON\s+CONFLICT\b", pg_query, flags=re.IGNORECASE):
+                pg_query = pg_query.rstrip().rstrip(';') + " ON CONFLICT DO NOTHING"
+        # Handle datetime('now') -> NOW()::text and date('now') -> CURRENT_DATE::text
+        pg_query = re.sub(r"\bdatetime\('now'\)", "NOW()::text", pg_query, flags=re.IGNORECASE)
+        pg_query = re.sub(r"\bdate\('now'\)", "CURRENT_DATE::text", pg_query, flags=re.IGNORECASE)
         # Handle last_insert_rowid()
         pg_query = re.sub(r"\blast_insert_rowid\(\)", "LASTVAL()", pg_query, flags=re.IGNORECASE)
 
@@ -102,30 +110,36 @@ class PostgresConnectionWrapper:
 def get_db():
     """
     Returns an active database connection.
-    Connects to PostgreSQL if POSTGRES_HOST & POSTGRES_DB are configured and reachable;
-    Otherwise falls back safely to SQLite.
+    When PostgreSQL is configured (POSTGRES_DB & POSTGRES_USER) or REQUIRE_POSTGRES=true,
+    strictly connects ONLY to PostgreSQL (no silent fallback to SQLite).
     """
     pg_host = getattr(config, 'POSTGRES_HOST', '').strip()
     pg_db = getattr(config, 'POSTGRES_DB', '').strip()
     pg_user = getattr(config, 'POSTGRES_USER', '').strip()
     pg_pass = getattr(config, 'POSTGRES_PASSWORD', '').strip()
     pg_port = getattr(config, 'POSTGRES_PORT', '5432')
+    require_pg = getattr(config, 'REQUIRE_POSTGRES', False)
 
-    if PSYCOPG2_AVAILABLE and pg_host and pg_db and pg_user:
-        try:
-            conn = psycopg2.connect(
-                host=pg_host,
-                port=pg_port,
-                dbname=pg_db,
-                user=pg_user,
-                password=pg_pass,
-                connect_timeout=3
+    pg_configured = bool(pg_host and pg_db and pg_user)
+    if pg_configured or require_pg:
+        if not PSYCOPG2_AVAILABLE:
+            raise RuntimeError("psycopg2 is required for PostgreSQL mode. Install psycopg2-binary.")
+        if not pg_configured:
+            raise RuntimeError(
+                "PostgreSQL-only mode is enabled (REQUIRE_POSTGRES=true), but POSTGRES_HOST / "
+                "POSTGRES_DB / POSTGRES_USER are not configured in backend/.env."
             )
-            return PostgresConnectionWrapper(conn)
-        except Exception as e:
-            print(f"[DATABASE NOTICE] PostgreSQL connection to {pg_host}:{pg_port}/{pg_db} not available ({e}). Using SQLite fallback.")
+        conn = psycopg2.connect(
+            host=pg_host,
+            port=pg_port,
+            dbname=pg_db,
+            user=pg_user,
+            password=pg_pass,
+            connect_timeout=5
+        )
+        return PostgresConnectionWrapper(conn)
 
-    # SQLite Fallback
+    # Local development SQLite fallback only when PostgreSQL credentials are not yet configured
     conn = sqlite3.connect(SQLITE_PATH)
     conn.row_factory = sqlite3.Row
     return conn

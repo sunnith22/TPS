@@ -30,11 +30,22 @@ except ImportError:
     except ImportError:
         import backend.config as config
 
-def ensure_sync_columns(conn):
-    """Ensure email, dept_code, and last_synced_at exist in employees table."""
+def _get_table_columns(conn, table_name):
+    """Cross-database helper to list existing columns for SQLite or PostgreSQL."""
     cursor = conn.cursor()
-    cursor.execute("PRAGMA table_info(employees)")
-    cols = [row[1] for row in cursor.fetchall()]
+    if getattr(conn, 'is_postgres', False):
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+            (table_name,)
+        )
+        return [r['column_name'] if isinstance(r, dict) else r[0] for r in cursor.fetchall()]
+    cursor.execute(f"PRAGMA table_info({table_name})")
+    return [row[1] if not isinstance(row, dict) else row['name'] for row in cursor.fetchall()]
+
+def ensure_sync_columns(conn):
+    """Ensure sync and TPS category certification columns exist in employees table."""
+    cursor = conn.cursor()
+    cols = _get_table_columns(conn, 'employees')
 
     if 'email' not in cols:
         cursor.execute("ALTER TABLE employees ADD COLUMN email TEXT")
@@ -42,6 +53,10 @@ def ensure_sync_columns(conn):
         cursor.execute("ALTER TABLE employees ADD COLUMN dept_code TEXT")
     if 'last_synced_at' not in cols:
         cursor.execute("ALTER TABLE employees ADD COLUMN last_synced_at TEXT")
+    if 'tps_basic_certified' not in cols:
+        cursor.execute("ALTER TABLE employees ADD COLUMN tps_basic_certified INTEGER DEFAULT 0")
+    if 'tps_advance_certified' not in cols:
+        cursor.execute("ALTER TABLE employees ADD COLUMN tps_advance_certified INTEGER DEFAULT 0")
     conn.commit()
 
 def sanitize_employee_record(item):
@@ -78,14 +93,61 @@ def sanitize_employee_record(item):
     if isinstance(raw_email, str):
         email = raw_email.strip().lower()
 
+    # Optional explicit designation / role if HRMS API supplies one
+    raw_desig = item.get('DESIGNATION') or item.get('EMP_DESIG') or item.get('designation') or item.get('GRADE') or ''
+    explicit_desig = str(raw_desig).strip() if isinstance(raw_desig, str) and raw_desig.strip().lower() not in ('null', 'none', '{}') else ''
+
     return {
         "emp_no": emp_no,
         "name": name,
         "reports_to_emp_no": boss_emp_no,
         "dept_code": dept_code,
         "working_area": dept_name,
-        "email": email
+        "email": email,
+        "explicit_desig": explicit_desig
     }
+
+def _resolve_role_and_rank(emp_no, height, explicit_desig=""):
+    """
+    Maps employee hierarchy role and rank for TPS eligibility:
+    - TPS Basics Eligible: AE, TL
+    - TPS Advance Eligible: GL, AM, DM
+    - Executive / Oversight (above DM): Manager (Section Manager / HOD / Director)
+    - Admin: TPS_COORDINATOR
+    """
+    if emp_no in ('TPS001', '25308', '25145'):
+        return 'TPS_COORDINATOR', 7, 'TPS Coordinator'
+
+    d_up = (explicit_desig or '').upper().strip()
+    if d_up:
+        if any(k in d_up for k in ('TPS COORDINATOR', 'TPS_COORDINATOR')):
+            return 'TPS_COORDINATOR', 7, 'TPS Coordinator'
+        if any(k in d_up for k in ('DEPUTY MANAGER',)) or d_up in ('DM', 'DY MANAGER', 'DY. MANAGER'):
+            return 'DM', 2, 'Deputy Manager'
+        if any(k in d_up for k in ('ASSISTANT MANAGER', 'ASST MANAGER', 'ASST. MANAGER')) or d_up == 'AM':
+            return 'AM', 3, 'Assistant Manager'
+        if any(k in d_up for k in ('GROUP LEADER',)) or d_up == 'GL':
+            return 'GL', 4, 'Group Leader'
+        if any(k in d_up for k in ('TEAM LEADER',)) or d_up == 'TL':
+            return 'TL', 5, 'Team Leader'
+        if any(k in d_up for k in ('ASSOCIATE ENGINEER', 'OPERATOR', 'WORKMEN', 'GET', 'DIPLOMA')) or d_up in ('AE', 'WT'):
+            return 'AE', 6, 'Associate Engineer'
+        if any(k in d_up for k in ('SECTION MANAGER', 'HOD', 'GENERAL MANAGER', 'DGM', 'AGM', 'DIRECTOR', 'VP', 'MANAGER')):
+            return 'Manager', 1, explicit_desig.strip()
+
+    # Dynamic tree height fallback (when API supplies reporting tree without designations)
+    if height >= 5:
+        return 'Manager', 1, 'Section Manager / HOD'
+    elif height == 4:
+        return 'DM', 2, 'Deputy Manager'
+    elif height == 3:
+        return 'AM', 3, 'Assistant Manager'
+    elif height == 2:
+        return 'GL', 4, 'Group Leader'
+    elif height == 1:
+        return 'TL', 5, 'Team Leader'
+    else:
+        return 'AE', 6, 'Associate Engineer'
 
 def sync_employees_data(conn, records, source_label="API"):
     """
@@ -121,10 +183,10 @@ def sync_employees_data(conn, records, source_label="API"):
 
     # Also pull existing employee names into boss_lookup
     existing_emps = cursor.execute("SELECT emp_no, name, hierarchy_role FROM employees").fetchall()
-    existing_roles = {}
     for row in existing_emps:
-        boss_lookup[row[0]] = row[1]
-        existing_roles[row[0]] = row[2]
+        r_no = row['emp_no'] if isinstance(row, dict) else row[0]
+        r_name = row['name'] if isinstance(row, dict) else row[1]
+        boss_lookup[r_no] = r_name
 
     # Build reporting tree across all records to compute dynamic hierarchy
     boss_to_subs = defaultdict(list)
@@ -166,30 +228,7 @@ def sync_employees_data(conn, records, source_label="API"):
 
         # Determine hierarchy role, rank and designation dynamically
         h = height_memo.get(emp_no, 0)
-        if emp_no in ('TPS001', '25308', '25145'):
-            role = 'TPS_COORDINATOR'
-            rank = 7
-            designation = 'TPS Coordinator'
-        elif h >= 4:
-            role = 'Manager'
-            rank = 1
-            designation = 'Section Manager / HOD' if h >= 5 else 'Manager'
-        elif h == 3:
-            role = 'AM'
-            rank = 2
-            designation = 'Assistant Manager'
-        elif h == 2:
-            role = 'GL'
-            rank = 3
-            designation = 'Group Leader'
-        elif h == 1:
-            role = 'TL'
-            rank = 4
-            designation = 'Team Leader'
-        else:
-            role = 'AE'
-            rank = 5
-            designation = 'Associate Engineer'
+        role, rank, designation = _resolve_role_and_rank(emp_no, h, s.get('explicit_desig', ''))
 
         # Determine boss name string
         boss_name = None
@@ -211,10 +250,9 @@ def sync_employees_data(conn, records, source_label="API"):
 
         if exists:
             # Safe Update: DO NOT touch TPS scores, levels, or certifications!
-            emp_id = exists[0]
-            existing_role = exists[1]
-            existing_boss_name = exists[3]
-            existing_email = exists[4]
+            emp_id = exists['id'] if isinstance(exists, dict) else exists[0]
+            existing_boss_name = exists['boss_name'] if isinstance(exists, dict) else exists[3]
+            existing_email = exists['email'] if isinstance(exists, dict) else exists[4]
 
             final_boss_name = boss_name or existing_boss_name
             final_email = email or existing_email
@@ -280,25 +318,20 @@ def sync_employees_data(conn, records, source_label="API"):
         "updated": updated
     }
 
-def fetch_and_sync_from_api(conn, api_url=None, auth_header=None, custom_headers=None, timeout=None):
+def fetch_json_from_api(api_url, auth_header=None, custom_headers=None, timeout=None, fallback_file=None, label="TIEI API"):
     """
-    Connects to the external HTTP/HTTPS TIEI Employee Details API and updates database.
-    Defaults to settings configured in backend/config.py.
+    Shared HTTP JSON GET client supporting Bearer tokens, custom headers, and local cache fallback.
+    Returns (records, source_label).
     """
-    api_url = (api_url or config.TIEI_EMP_API_URL).strip()
-    auth_header = auth_header or config.TIEI_EMP_API_KEY
-    custom_headers = custom_headers or config.TIEI_EMP_API_HEADERS
-    timeout = timeout or config.API_TIMEOUT_SECONDS
+    api_url = (api_url or "").strip()
+    timeout = timeout or getattr(config, 'API_TIMEOUT_SECONDS', 45)
 
-    # If no URL is configured, check if local fallback file exists
     if not api_url:
-        fallback_file = getattr(config, 'LOCAL_FALLBACK_FILE', None)
         if fallback_file and os.path.exists(fallback_file):
-            print(f"[TIEI EMP SYNC] No remote API URL specified, using local cache: {fallback_file}")
+            print(f"[{label}] No remote API URL specified, using local cache: {fallback_file}")
             with open(fallback_file, 'r', encoding='utf-8') as f:
-                records = json.load(f)
-            return sync_employees_data(conn, records, source_label=f"Local Cache: {os.path.basename(fallback_file)}")
-        raise ValueError("TIEI Employee API URL is not configured. Set TIEI_EMP_API_URL in backend/config.py or .env")
+                return json.load(f), f"Local Cache: {os.path.basename(fallback_file)}"
+        raise ValueError(f"{label} URL is not configured.")
 
     headers = {
         "User-Agent": "TIEI-TPS-Backend/2.0",
@@ -306,27 +339,27 @@ def fetch_and_sync_from_api(conn, api_url=None, auth_header=None, custom_headers
     }
 
     if auth_header:
-        if not str(auth_header).lower().startswith(('bearer ', 'basic ', 'token ')):
-            headers["Authorization"] = f"Bearer {str(auth_header).strip()}"
-        else:
-            headers["Authorization"] = str(auth_header).strip()
+        token_str = str(auth_header).strip()
+        if token_str:
+            if not token_str.lower().startswith(('bearer ', 'basic ', 'token ')):
+                headers["Authorization"] = f"Bearer {token_str}"
+            else:
+                headers["Authorization"] = token_str
 
     if custom_headers and isinstance(custom_headers, dict):
         headers.update(custom_headers)
 
     req = urllib.request.Request(api_url, headers=headers, method="GET")
     ctx = ssl.create_default_context()
-    
+
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=timeout) as response:
             status_code = response.getcode()
             if status_code != 200:
-                raise RuntimeError(f"TIEI Employee API returned HTTP status {status_code}")
+                raise RuntimeError(f"{label} returned HTTP status {status_code}")
             raw_body = response.read().decode('utf-8')
             records = json.loads(raw_body)
-            
-            # Save local cache of successful response
-            fallback_file = getattr(config, 'LOCAL_FALLBACK_FILE', None)
+
             if fallback_file:
                 try:
                     with open(fallback_file, 'w', encoding='utf-8') as f:
@@ -334,19 +367,38 @@ def fetch_and_sync_from_api(conn, api_url=None, auth_header=None, custom_headers
                 except Exception:
                     pass
 
-            return sync_employees_data(conn, records, source_label=api_url)
+            return records, api_url
     except urllib.error.HTTPError as e:
         error_msg = e.read().decode('utf-8', errors='ignore')
-        raise RuntimeError(f"HTTP Error {e.code} connecting to API: {error_msg or e.reason}")
+        raise RuntimeError(f"HTTP Error {e.code} connecting to {label}: {error_msg or e.reason}")
     except urllib.error.URLError as e:
-        # If remote connection fails and fallback file exists, use cached data
-        fallback_file = getattr(config, 'LOCAL_FALLBACK_FILE', None)
         if fallback_file and os.path.exists(fallback_file):
-            print(f"[TIEI EMP SYNC WARNING] Remote API unreachable ({e.reason}). Falling back to local cache: {fallback_file}")
+            print(f"[{label} WARNING] Remote API unreachable ({e.reason}). Falling back to local cache: {fallback_file}")
             with open(fallback_file, 'r', encoding='utf-8') as f:
                 records = json.load(f)
-            return sync_employees_data(conn, records, source_label=f"Local Fallback Cache (API offline: {e.reason})")
+            return records, f"Local Fallback Cache (API offline: {e.reason})"
         raise RuntimeError(f"Connection failed to '{api_url}': {e.reason}")
+
+
+def fetch_and_sync_from_api(conn, api_url=None, auth_header=None, custom_headers=None, timeout=None):
+    """
+    Connects to the external HTTP/HTTPS TIEI Employee Details API and updates database.
+    Defaults to settings configured in backend/config.py.
+    """
+    resolved_url = (api_url or config.TIEI_EMP_API_URL).strip()
+    resolved_auth = auth_header or config.TIEI_EMP_API_KEY
+    resolved_headers = custom_headers or config.TIEI_EMP_API_HEADERS
+    fallback_file = getattr(config, 'LOCAL_FALLBACK_FILE', None)
+
+    records, source_label = fetch_json_from_api(
+        resolved_url,
+        auth_header=resolved_auth,
+        custom_headers=resolved_headers,
+        timeout=timeout,
+        fallback_file=fallback_file,
+        label="TIEI EMP SYNC"
+    )
+    return sync_employees_data(conn, records, source_label=source_label)
 
 def resolve_unknown_employee_from_api(conn, query_identifier):
     """
@@ -378,15 +430,16 @@ def resolve_unknown_employee_from_api(conn, query_identifier):
         print(f"[TIEI EMP SYNC WARNING] Dynamic API lookup failed: {e}")
         return None
 
-def start_background_sync_scheduler(get_db_fn):
+def start_background_sync_scheduler(get_db_fn, extra_sync_fns=None):
     """
     Starts a background daemon thread that runs periodic synchronization in the background.
     """
-    interval_hours = getattr(config, 'BACKGROUND_SYNC_INTERVAL_HOURS', 4)
+    interval_hours = getattr(config, 'BACKGROUND_SYNC_INTERVAL_HOURS', 1)
     if interval_hours <= 0:
         return
 
     interval_seconds = interval_hours * 3600
+    callbacks = list(extra_sync_fns or [])
 
     def worker():
         print(f"[TIEI EMP SYNC] Background sync scheduler active (Interval: every {interval_hours} hours).")
@@ -400,6 +453,14 @@ def start_background_sync_scheduler(get_db_fn):
                     print(f"[TIEI EMP SYNC BACKGROUND] Periodic sync complete: {res.get('valid_processed')} processed ({res.get('new_inserted')} new, {res.get('updated')} updated).")
             except Exception as e:
                 print(f"[TIEI EMP SYNC BACKGROUND ERROR] Periodic sync failed: {e}")
+
+            for fn in callbacks:
+                try:
+                    conn = get_db_fn()
+                    fn(conn)
+                    conn.close()
+                except Exception as e:
+                    print(f"[TIEI SYNC BACKGROUND ERROR] {getattr(fn, '__name__', 'callback')} failed: {e}")
 
     thread = threading.Thread(target=worker, daemon=True, name="TIEI_Employee_Sync_Worker")
     thread.start()

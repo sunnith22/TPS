@@ -226,7 +226,12 @@ def create_tables(conn):
     """)
 
     conn.commit()
-    print("[SUCCESS] All 8 PostgreSQL tables verified/created!")
+
+    # Apply any newly added application tables/columns cleanly (e.g. batch_enrollments, TPS & Kaizen columns)
+    from database import PostgresConnectionWrapper
+    from init_db import ensure_app_schema
+    ensure_app_schema(PostgresConnectionWrapper(conn))
+    print("[SUCCESS] All PostgreSQL tables & columns verified/created!")
 
 def migrate_sqlite_data(sqlite_path, pg_conn):
     """Copies all records from local SQLite database into PostgreSQL."""
@@ -247,7 +252,9 @@ def migrate_sqlite_data(sqlite_path, pg_conn):
         "department_nominations",
         "komarigoto",
         "certifications",
-        "training_batches"
+        "training_batches",
+        "batch_enrollments",
+        "kaizen_requests"
     ]
 
     for table in tables:
