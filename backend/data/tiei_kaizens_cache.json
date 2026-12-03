@@ -1,0 +1,16 @@
+[
+  {
+    "SUGGESTION_NO": "SUG-01",
+    "CREATED_BY": "070201",
+    "SUGGESTION_NAME": "Fixture Alignment",
+    "STATUS": "IMPLEMENTED",
+    "COST_SAVINGS": "5000"
+  },
+  {
+    "SUGGESTION_NO": "SUG-02",
+    "CREATED_BY": "70201",
+    "SUGGESTION_NAME": "Pending Idea",
+    "STATUS": "SUBMITTED",
+    "COST_SAVINGS": {}
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "data": [
+    {
+      "EMP_NO": "70201",
+      "EMP_NAME": "Existing Assoc",
+      "AREA": "GD Machining",
+      "REPORTING_TO_EMP_NO": "80001"
+    },
+    {
+      "EMP_NO": "80001",
+      "EMP_NAME": "New TL",
+      "AREA": "GD Machining"
+    }
+  ]
+}
